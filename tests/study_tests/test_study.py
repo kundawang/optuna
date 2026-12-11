@@ -1409,6 +1409,131 @@ def test_ask_distribution_conversion_noop() -> None:
     assert trial.distributions == fixed_distributions
 
 
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_ask_fail_marks_trial_as_fail(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+
+        # Successful ask-tell pairs.
+        study.tell(study.ask(), 1.0)
+        trial1 = study.ask(fixed_distributions={"x": distributions.FloatDistribution(0, 1)})
+        study.tell(trial1, 0.5)
+
+        # A sampling error during ask must not leave a RUNNING trial behind.
+        with pytest.raises(ValueError):
+            study.ask(fixed_distributions={"x": distributions.CategoricalDistribution(["a", "b"])})
+
+        trials = study.trials
+        assert [t.state for t in trials] == [
+            TrialState.COMPLETE,
+            TrialState.COMPLETE,
+            TrialState.FAIL,
+        ]
+        # Each visible trial number is tied to exactly one trial identity.
+        assert [t.number for t in trials] == [0, 1, 2]
+        assert len({t._trial_id for t in trials}) == len(trials)
+
+        # The failed identity stays visible and cannot be reused for a new result.
+        with pytest.raises(ValueError):
+            study.tell(trials[2].number, 1.0)
+
+        # A retry after the failure gets a fresh identity and can complete normally.
+        trial3 = study.ask()
+        assert trial3.number == 3
+        study.tell(trial3, 2.0)
+        assert [t.state for t in study.trials] == [
+            TrialState.COMPLETE,
+            TrialState.COMPLETE,
+            TrialState.FAIL,
+            TrialState.COMPLETE,
+        ]
+
+
+def test_ask_cancelled_marks_trial_as_fail() -> None:
+    class KeyboardInterruptSampler(optuna.samplers.BaseSampler):
+        def infer_relative_search_space(
+            self, study: Study, trial: FrozenTrial
+        ) -> dict[str, distributions.BaseDistribution]:
+            return {}
+
+        def sample_relative(
+            self,
+            study: Study,
+            trial: FrozenTrial,
+            search_space: dict[str, distributions.BaseDistribution],
+        ) -> dict[str, Any]:
+            return {}
+
+        def sample_independent(
+            self,
+            study: Study,
+            trial: FrozenTrial,
+            param_name: str,
+            param_distribution: distributions.BaseDistribution,
+        ) -> Any:
+            raise KeyboardInterrupt()
+
+    study = create_study(sampler=KeyboardInterruptSampler())
+
+    # A cancellation during ask must not leave a RUNNING trial behind.
+    with pytest.raises(KeyboardInterrupt):
+        study.ask(fixed_distributions={"x": distributions.FloatDistribution(0, 1)})
+
+    assert [t.state for t in study.trials] == [TrialState.FAIL]
+
+    # A retry after the cancellation gets a fresh identity.
+    study2 = create_study()
+    trial = study2.ask()
+    assert trial.number == 0
+    study2.tell(trial, 1.0)
+    assert [t.state for t in study2.trials] == [TrialState.COMPLETE]
+
+
+def test_ask_retry_after_transient_storage_failure() -> None:
+    with StorageSupplier("inmemory") as storage:
+        study = create_study(storage=storage)
+        study.tell(study.ask(), 1.0)
+
+        # A transient failure when creating a trial does not leak an identity.
+        with patch.object(
+            storage, "create_new_trial", side_effect=RuntimeError("transient failure")
+        ):
+            with pytest.raises(RuntimeError, match="transient failure"):
+                study.ask()
+        assert [t.state for t in study.trials] == [TrialState.COMPLETE]
+
+        # After the storage recovers, a new ask does not conflict.
+        trial1 = study.ask()
+        assert trial1.number == 1
+        study.tell(trial1, 2.0)
+
+        # A transient failure while sampling fixed distributions fails the trial
+        # instead of leaving it RUNNING.
+        with patch.object(
+            storage, "set_trial_param", side_effect=RuntimeError("transient failure")
+        ):
+            with pytest.raises(RuntimeError, match="transient failure"):
+                study.ask(fixed_distributions={"x": distributions.FloatDistribution(0, 1)})
+        assert [t.state for t in study.trials] == [
+            TrialState.COMPLETE,
+            TrialState.COMPLETE,
+            TrialState.FAIL,
+        ]
+
+        # A retry after the recovery gets a fresh identity and can complete normally.
+        trial3 = study.ask(fixed_distributions={"x": distributions.FloatDistribution(0, 1)})
+        assert trial3.number == 3
+        study.tell(trial3, 0.25)
+        trials = study.trials
+        assert [t.state for t in trials] == [
+            TrialState.COMPLETE,
+            TrialState.COMPLETE,
+            TrialState.FAIL,
+            TrialState.COMPLETE,
+        ]
+        assert len({t._trial_id for t in trials}) == len(trials)
+
+
 def test_tell() -> None:
     study = create_study()
     assert len(study.trials) == 0

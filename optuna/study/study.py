@@ -593,8 +593,24 @@ class Study:
             trial_id = self._storage.create_new_trial(self._study_id)
         trial = optuna.Trial(self, trial_id)
 
-        for name, param in fixed_distributions.items():
-            trial._suggest(name, param)
+        try:
+            for name, param in fixed_distributions.items():
+                trial._suggest(name, param)
+        except (Exception, KeyboardInterrupt):
+            # If the ask cannot be completed (e.g., the sampler raised or the call was
+            # cancelled), the trial must not be left in the RUNNING state. A stale RUNNING
+            # trial keeps occupying its trial number, so a later retry would be recorded
+            # under a different identity and logs/results could be associated with the wrong
+            # task. Mark the trial as FAIL instead: the failed identity stays identifiable,
+            # never counts as a completed result, and is never silently reused.
+            try:
+                self._storage.set_trial_state_values(trial_id, state=TrialState.FAIL)
+            except Exception:
+                _logger.warning(
+                    f"Failed to mark trial {trial_id} as FAIL after an unsuccessful ask.",
+                    exc_info=True,
+                )
+            raise
 
         return trial
 
