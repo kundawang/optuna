@@ -231,7 +231,11 @@ class JournalStorage(BaseStorage):
             return copy.deepcopy(self._replay_result.get_all_studies())
 
     # Basic trial manipulation
-    def create_new_trial(self, study_id: int, template_trial: FrozenTrial | None = None) -> int:
+
+    @staticmethod
+    def _build_create_trial_log(
+        study_id: int, template_trial: FrozenTrial | None
+    ) -> dict[str, Any]:
         datetime_start = datetime.now(tz=timezone.utc)
         log: dict[str, Any] = {
             "study_id": study_id,
@@ -266,6 +270,11 @@ class JournalStorage(BaseStorage):
             log["system_attrs"] = template_trial.system_attrs
             log["intermediate_values"] = template_trial.intermediate_values
 
+        return log
+
+    def create_new_trial(self, study_id: int, template_trial: FrozenTrial | None = None) -> int:
+        log = self._build_create_trial_log(study_id, template_trial)
+
         with self._thread_lock:
             self._write_log(JournalOperation.CREATE_TRIAL, log)
             self._sync_with_backend()
@@ -279,6 +288,42 @@ class JournalStorage(BaseStorage):
             ):
                 self._backend.save_snapshot(pickle.dumps(self._replay_result))
         return trial_id
+
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        if len(template_trials) == 0:
+            return []
+
+        logs = [
+            self._build_create_trial_log(study_id, template_trial)
+            for template_trial in template_trials
+        ]
+        worker_id = self._replay_result.worker_id
+        records = [
+            {"op_code": JournalOperation.CREATE_TRIAL, "worker_id": worker_id, **log}
+            for log in logs
+        ]
+
+        with self._thread_lock:
+            # All records are appended as a single batch, so concurrent readers replay either
+            # the whole batch or none of it. An error while appending leaves the log untouched.
+            self._backend.append_logs(records)
+            self._sync_with_backend()
+
+            # Use the worker-local last trial id rather than the study tail: other processes
+            # may have appended their own logs that this sync also replayed.
+            last_trial_id = self._replay_result._last_created_trial_id_by_this_process
+            trial_ids = list(range(last_trial_id - len(template_trials) + 1, last_trial_id + 1))
+
+            # Dump snapshot here if the batch crossed the snapshot interval.
+            if (
+                isinstance(self._backend, BaseJournalSnapshot)
+                and last_trial_id // SNAPSHOT_INTERVAL
+                > (last_trial_id - len(template_trials)) // SNAPSHOT_INTERVAL
+            ):
+                self._backend.save_snapshot(pickle.dumps(self._replay_result))
+        return trial_ids
 
     def set_trial_param(
         self,

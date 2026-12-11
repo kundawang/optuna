@@ -249,6 +249,41 @@ class BaseStorage(abc.ABC):
         """
         raise NotImplementedError
 
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        """Create and add multiple new trials to a study atomically.
+
+        The trials are added as a single batch. Either every trial is committed or none of
+        them is: if an error occurs while creating any of the trials, the storage is rolled
+        back to the state before the call, so no prefix of the batch becomes visible and
+        trial numbers are not consumed. Concurrent readers observe either the complete
+        previous state or the complete new batch, never a partial batch.
+
+        The returned trial IDs are unique among all current and deleted trials and are
+        ordered in the same way as ``template_trials``.
+
+        The default implementation falls back to repeatedly calling
+        :meth:`create_new_trial` and does not provide the atomicity guarantee above.
+        Storage backends with transaction or batch-write support override this method to
+        provide the guarantee.
+
+        Args:
+            study_id:
+                ID of the study.
+            template_trials:
+                Template :class:`~optuna.trial.FrozenTrial` objects with default
+                user-attributes, system-attributes, intermediate-values, and a state.
+
+        Returns:
+            IDs of the created trials, in the order of ``template_trials``.
+
+        Raises:
+            :exc:`KeyError`:
+                If no study with the matching ``study_id`` exists.
+        """
+        return [self.create_new_trial(study_id, template_trial=t) for t in template_trials]
+
     @abc.abstractmethod
     def set_trial_param(
         self,

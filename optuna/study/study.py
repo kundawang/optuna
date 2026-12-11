@@ -980,7 +980,13 @@ class Study:
     def add_trials(self, trials: Iterable[FrozenTrial]) -> None:
         """Add trials to study.
 
-        The trials are validated before being added.
+        The trials are validated and added as a single atomic batch. Either all trials are
+        committed or none of them is: if validating or adding any of the trials fails, the
+        study is left completely unchanged (no prefix of the batch is published and no trial
+        numbers are consumed). Concurrent readers therefore observe either the complete
+        previous set of trials or the complete new batch, never a partial batch. After a
+        failure, fixing the offending trial and retrying adds the corrected batch exactly
+        once without duplicate numbers.
 
         Example:
 
@@ -1014,8 +1020,21 @@ class Study:
 
         """
 
+        trials = list(trials)
+
+        # Validate the whole batch before touching the storage so that any invalid trial
+        # (e.g. inconsistent params, NaN or wrong number of objectives) fails the operation
+        # without publishing a prefix of the batch.
         for trial in trials:
-            self.add_trial(trial)
+            trial._validate()
+            if trial.values is not None and len(self.directions) != len(trial.values):
+                raise ValueError(
+                    f"The added trial has {len(trial.values)} values, which is different from "
+                    f"the number of objectives {len(self.directions)} in the study (determined "
+                    "by Study.directions)."
+                )
+
+        self._storage.create_new_trials(self._study_id, trials)
 
     @experimental_func("3.2.0")
     def set_metric_names(self, metric_names: list[str]) -> None:

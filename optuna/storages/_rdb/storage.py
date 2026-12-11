@@ -456,6 +456,50 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
     def create_new_trial(self, study_id: int, template_trial: FrozenTrial | None = None) -> int:
         return self._create_new_trial(study_id, template_trial)._trial_id
 
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        return [t._trial_id for t in self._create_new_trials(study_id, template_trials)]
+
+    def _create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[FrozenTrial]:
+        """Create multiple new trials in a single transaction and return their frozen trials.
+
+        The whole batch is atomic: an error while preparing any of the trials rolls back the
+        entire transaction, leaving no partial trials and consuming no trial numbers.
+        """
+
+        # Retry maximum five times. Deadlocks may occur in distributed environments.
+        MAX_RETRIES = 5
+        for n_retries in range(1, MAX_RETRIES + 1):
+            try:
+                with _create_scoped_session(self.scoped_session) as session:
+                    # This lock is necessary because the trial creation is not an atomic operation
+                    # and the calculation of trial.number is prone to race conditions.
+                    models.StudyModel.find_or_raise_by_id(study_id, session, for_update=True)
+                    trials = [
+                        self._get_prepared_new_trial(study_id, template_trial, session)
+                        for template_trial in template_trials
+                    ]
+                    return [
+                        self._build_frozen_trial_from_model(trial, template_trial)
+                        for trial, template_trial in zip(trials, template_trials, strict=True)
+                    ]
+            # sqlalchemy_exc.OperationalError is converted to ``StorageInternalError``.
+            except optuna.exceptions.StorageInternalError as e:
+                # ``OperationalError`` happens either by (1) invalid inputs, e.g., too long string,
+                # or (2) timeout error, which relates to deadlock. Although Error (1) is not
+                # intended to be caught here, it must be fixed to use RDBStorage anyways.
+                if n_retries == MAX_RETRIES:
+                    raise e
+
+                # Optuna defers to the DB administrator to reduce DB server congestion, hence
+                # Optuna simply uses non-exponential backoff here for retries caused by deadlock.
+                time.sleep(random.random() * 2.0)
+
+        assert False, "Should not be reached."
+
     def _create_new_trial(
         self, study_id: int, template_trial: FrozenTrial | None = None
     ) -> FrozenTrial:
@@ -472,30 +516,6 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
 
         """
 
-        def _create_frozen_trial(
-            trial: "models.TrialModel", template_trial: FrozenTrial | None
-        ) -> FrozenTrial:
-            if template_trial:
-                frozen = copy.deepcopy(template_trial)
-                frozen.number = trial.number
-                frozen.datetime_start = trial.datetime_start
-                frozen._trial_id = trial.trial_id
-                return frozen
-            return FrozenTrial(
-                number=trial.number,
-                state=trial.state,
-                value=None,
-                values=None,
-                datetime_start=trial.datetime_start,
-                datetime_complete=None,
-                params={},
-                distributions={},
-                user_attrs={},
-                system_attrs={},
-                intermediate_values={},
-                trial_id=trial.trial_id,
-            )
-
         # Retry maximum five times. Deadlocks may occur in distributed environments.
         MAX_RETRIES = 5
         for n_retries in range(1, MAX_RETRIES + 1):
@@ -505,7 +525,7 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
                     # and the calculation of trial.number is prone to race conditions.
                     models.StudyModel.find_or_raise_by_id(study_id, session, for_update=True)
                     trial = self._get_prepared_new_trial(study_id, template_trial, session)
-                    return _create_frozen_trial(trial, template_trial)
+                    return self._build_frozen_trial_from_model(trial, template_trial)
             # sqlalchemy_exc.OperationalError is converted to ``StorageInternalError``.
             except optuna.exceptions.StorageInternalError as e:
                 # ``OperationalError`` happens either by (1) invalid inputs, e.g., too long string,
@@ -519,6 +539,31 @@ class RDBStorage(BaseStorage, BaseHeartbeat):
                 time.sleep(random.random() * 2.0)
 
         assert False, "Should not be reached."
+
+    @staticmethod
+    def _build_frozen_trial_from_model(
+        trial: "models.TrialModel", template_trial: FrozenTrial | None
+    ) -> FrozenTrial:
+        if template_trial:
+            frozen = copy.deepcopy(template_trial)
+            frozen.number = trial.number
+            frozen.datetime_start = trial.datetime_start
+            frozen._trial_id = trial.trial_id
+            return frozen
+        return FrozenTrial(
+            number=trial.number,
+            state=trial.state,
+            value=None,
+            values=None,
+            datetime_start=trial.datetime_start,
+            datetime_complete=None,
+            params={},
+            distributions={},
+            user_attrs={},
+            system_attrs={},
+            intermediate_values={},
+            trial_id=trial.trial_id,
+        )
 
     def _get_prepared_new_trial(
         self,

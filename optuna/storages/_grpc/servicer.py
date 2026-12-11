@@ -207,6 +207,23 @@ class OptunaStorageProxyService(api_pb2_grpc.StorageServiceServicer):
 
         return api_pb2.CreateNewTrialReply(trial_id=trial_id)
 
+    def CreateNewTrials(
+        self,
+        request: api_pb2.CreateNewTrialsRequest,
+        context: grpc.ServicerContext,
+    ) -> api_pb2.CreateNewTrialsReply:
+        study_id = request.study_id
+        template_trials = [_from_proto_trial(trial) for trial in request.template_trials]
+
+        try:
+            trial_ids = self._backend.create_new_trials(study_id, template_trials)
+        except KeyError as e:
+            context.abort(code=grpc.StatusCode.NOT_FOUND, details=str(e))
+        except ValueError as e:
+            context.abort(code=grpc.StatusCode.INVALID_ARGUMENT, details=str(e))
+
+        return api_pb2.CreateNewTrialsReply(trial_ids=trial_ids)
+
     def SetTrialParameter(
         self,
         request: api_pb2.SetTrialParameterRequest,

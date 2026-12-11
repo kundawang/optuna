@@ -256,6 +256,28 @@ class GrpcStorageProxy(BaseStorage):
             raise
         return response.trial_id
 
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        if len(template_trials) == 0:
+            return []
+        request = api_pb2.CreateNewTrialsRequest(
+            study_id=study_id,
+            template_trials=[grpc_servicer._to_proto_trial(trial) for trial in template_trials],
+        )
+        try:
+            response = self._stub.CreateNewTrials(request)
+        except grpc.RpcError as e:
+            if e.code() == grpc.StatusCode.NOT_FOUND:
+                raise KeyError from e
+            elif e.code() == grpc.StatusCode.INVALID_ARGUMENT:
+                raise ValueError(e.details()) from e
+            raise
+        # The batch landed on the server atomically; drop the local cache so the next read
+        # re-fetches the complete set instead of a snapshot predating the batch.
+        self._cache.delete_study_cache(study_id)
+        return list(response.trial_ids)
+
     def set_trial_param(
         self,
         trial_id: int,

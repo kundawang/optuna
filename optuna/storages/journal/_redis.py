@@ -75,16 +75,21 @@ class JournalRedisBackend(BaseJournalBackend, BaseJournalSnapshot):
 
     def append_logs(self, logs: list[dict[str, Any]]) -> None:
         self._redis.setnx(f"{self._prefix}:log_number", -1)
-        for log in logs:
-            if not self._use_cluster:
-                self._redis.eval(  # type: ignore
+        if not self._use_cluster:
+            # A transactional pipeline (MULTI/EXEC) makes the whole batch atomic:
+            # concurrent readers either see every log of the batch or none of it.
+            pipe = self._redis.pipeline()
+            for log in logs:
+                pipe.eval(  # type: ignore
                     "local i = redis.call('incr', string.format('%s:log_number', ARGV[1])) "
                     "redis.call('set', string.format('%s:log:%d', ARGV[1], i), ARGV[2])",
                     0,
                     self._prefix,
                     json.dumps(log),
                 )
-            else:
+            pipe.execute()
+        else:
+            for log in logs:
                 log_number = self._redis.incr(f"{self._prefix}:log_number", 1)
                 self._redis.set(self._key_log_id(log_number), json.dumps(log))
 

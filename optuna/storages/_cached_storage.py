@@ -154,6 +154,20 @@ class _CachedStorage(BaseStorage, BaseHeartbeat):
             self._add_trials_to_cache(study_id, [frozen_trial])
         return trial_id
 
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        # The backend commits the whole batch in a single transaction, so readers of the
+        # persistent storage never see a partial batch. The cache is then updated in one
+        # critical section, so cached readers also observe the all-or-nothing batch.
+        frozen_trials = self._backend._create_new_trials(study_id, template_trials)
+        trial_ids = [trial._trial_id for trial in frozen_trials]
+        with self._lock:
+            if study_id not in self._studies:
+                self._studies[study_id] = _StudyInfo()
+            self._add_trials_to_cache(study_id, frozen_trials)
+        return trial_ids
+
     def set_trial_param(
         self,
         trial_id: int,

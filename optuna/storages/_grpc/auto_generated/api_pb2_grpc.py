@@ -91,6 +91,11 @@ class StorageServiceStub(object):
                 request_serializer=api__pb2.CreateNewTrialRequest.SerializeToString,
                 response_deserializer=api__pb2.CreateNewTrialReply.FromString,
                 _registered_method=True)
+        self.CreateNewTrials = channel.unary_unary(
+                '/optuna.StorageService/CreateNewTrials',
+                request_serializer=api__pb2.CreateNewTrialsRequest.SerializeToString,
+                response_deserializer=api__pb2.CreateNewTrialsReply.FromString,
+                _registered_method=True)
         self.SetTrialParameter = channel.unary_unary(
                 '/optuna.StorageService/SetTrialParameter',
                 request_serializer=api__pb2.SetTrialParameterRequest.SerializeToString,
@@ -226,6 +231,14 @@ class StorageServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CreateNewTrials(self, request, context):
+        """*
+        Create new trials as a single atomic batch.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def SetTrialParameter(self, request, context):
         """*
         Set a trial parameter.
@@ -347,6 +360,11 @@ def add_StorageServiceServicer_to_server(servicer, server):
                     servicer.CreateNewTrial,
                     request_deserializer=api__pb2.CreateNewTrialRequest.FromString,
                     response_serializer=api__pb2.CreateNewTrialReply.SerializeToString,
+            ),
+            'CreateNewTrials': grpc.unary_unary_rpc_method_handler(
+                    servicer.CreateNewTrials,
+                    request_deserializer=api__pb2.CreateNewTrialsRequest.FromString,
+                    response_serializer=api__pb2.CreateNewTrialsReply.SerializeToString,
             ),
             'SetTrialParameter': grpc.unary_unary_rpc_method_handler(
                     servicer.SetTrialParameter,
@@ -688,6 +706,33 @@ class StorageService(object):
             '/optuna.StorageService/CreateNewTrial',
             api__pb2.CreateNewTrialRequest.SerializeToString,
             api__pb2.CreateNewTrialReply.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CreateNewTrials(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/optuna.StorageService/CreateNewTrials',
+            api__pb2.CreateNewTrialsRequest.SerializeToString,
+            api__pb2.CreateNewTrialsReply.FromString,
             options,
             channel_credentials,
             insecure,

@@ -538,6 +538,49 @@ class CreateNewTrialReply(google.protobuf.message.Message):
 global___CreateNewTrialReply = CreateNewTrialReply
 
 @typing.final
+class CreateNewTrialsRequest(google.protobuf.message.Message):
+    """*
+    Request to create new trials as a single atomic batch.
+    """
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    STUDY_ID_FIELD_NUMBER: builtins.int
+    TEMPLATE_TRIALS_FIELD_NUMBER: builtins.int
+    study_id: builtins.int
+    @property
+    def template_trials(self) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[global___Trial]: ...
+    def __init__(
+        self,
+        *,
+        study_id: builtins.int = ...,
+        template_trials: collections.abc.Iterable[global___Trial] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing.Literal["study_id", b"study_id", "template_trials", b"template_trials"]) -> None: ...
+
+global___CreateNewTrialsRequest = CreateNewTrialsRequest
+
+@typing.final
+class CreateNewTrialsReply(google.protobuf.message.Message):
+    """*
+    Reply to create new trials as a single atomic batch.
+    """
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    TRIAL_IDS_FIELD_NUMBER: builtins.int
+    @property
+    def trial_ids(self) -> google.protobuf.internal.containers.RepeatedScalarFieldContainer[builtins.int]: ...
+    def __init__(
+        self,
+        *,
+        trial_ids: collections.abc.Iterable[builtins.int] | None = ...,
+    ) -> None: ...
+    def ClearField(self, field_name: typing.Literal["trial_ids", b"trial_ids"]) -> None: ...
+
+global___CreateNewTrialsReply = CreateNewTrialsReply
+
+@typing.final
 class SetTrialParameterRequest(google.protobuf.message.Message):
     """*
     Request to set a trial parameter.

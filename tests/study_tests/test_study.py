@@ -5,6 +5,7 @@ from concurrent.futures import as_completed
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
 import copy
+import datetime
 import multiprocessing
 import pickle
 import threading
@@ -661,6 +662,228 @@ def test_add_trials(storage_mode: str) -> None:
         for i, trial in enumerate(other_study.trials):
             assert trial.number == i
             assert trial.value == i
+
+
+def _make_finished_trial(value: float, x: float = 1.0) -> FrozenTrial:
+    return create_trial(
+        params={"x": x},
+        distributions={"x": distributions.FloatDistribution(0.0, 10.0)},
+        value=value,
+    )
+
+
+def _make_raw_trial(
+    *,
+    value: float | None = 1.0,
+    values: Sequence[float] | None = None,
+    params: dict[str, Any] | None = None,
+    dists: dict[str, Any] | None = None,
+    state: TrialState = TrialState.COMPLETE,
+) -> FrozenTrial:
+    """Build a FrozenTrial directly, bypassing create_trial's own validation."""
+    now = datetime.datetime.now()
+    return FrozenTrial(
+        number=-1,
+        trial_id=-1,
+        state=state,
+        value=value,
+        values=values,
+        datetime_start=now,
+        datetime_complete=now,
+        params=params if params is not None else {},
+        distributions=dists if dists is not None else {},
+        user_attrs={},
+        system_attrs={},
+        intermediate_values={},
+    )
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_add_trials_matches_independent_add_trial(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        trials = [_make_finished_trial(float(i), x=float(i + 1)) for i in range(5)]
+
+        batch_study = create_study(storage=storage, study_name="batch")
+        batch_study.add_trials(copy.deepcopy(trials))
+
+        single_study = create_study(storage=storage, study_name="single")
+        for trial in copy.deepcopy(trials):
+            single_study.add_trial(trial)
+
+        # Parameters, values and numbers must be identical between the two entry points.
+        assert len(batch_study.trials) == len(single_study.trials)
+        for batch_trial, single_trial in zip(batch_study.trials, single_study.trials):
+            assert batch_trial.number == single_trial.number
+            assert batch_trial.params == single_trial.params
+            assert batch_trial.distributions == single_trial.distributions
+            assert batch_trial.value == single_trial.value
+            assert batch_trial.state == single_trial.state
+
+        # The study overview (dataframe/best value) comes from the same commit point.
+        batch_summary = batch_study.trials_dataframe()
+        single_summary = single_study.trials_dataframe()
+        assert len(batch_summary) == len(single_summary)
+        assert batch_study.best_value == single_study.best_value
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_add_trials_accepts_generator(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+
+        def trial_iter() -> Any:
+            for i in range(3):
+                yield _make_finished_trial(float(i))
+
+        study.add_trials(trial_iter())
+        assert len(study.trials) == 3
+        assert [t.number for t in study.trials] == [0, 1, 2]
+        assert [t.value for t in study.trials] == [0.0, 1.0, 2.0]
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_add_trials_atomic_failure_leaves_study_untouched(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+        study.add_trial(_make_finished_trial(10.0))
+        study.add_trial(_make_finished_trial(9.0))
+        before = copy.deepcopy(study.trials)
+        assert [t.number for t in before] == [0, 1]
+        best_before = study.best_value
+
+        valid_trials = [_make_finished_trial(8.0), _make_finished_trial(7.0)]
+
+        # 1. Duplicate-shaped invalid trial: a COMPLETE trial carrying no objective value.
+        invalid_complete_without_value = _make_raw_trial(value=None)
+        with pytest.raises(ValueError):
+            study.add_trials([*copy.deepcopy(valid_trials), invalid_complete_without_value])
+
+        # 2. Unknown parameter: a param without a matching distribution entry.
+        unknown_param = _make_raw_trial(params={"y": 1.0}, dists={})
+        with pytest.raises(ValueError):
+            study.add_trials([*copy.deepcopy(valid_trials), unknown_param])
+
+        # 3. Invalid objective: NaN value is rejected.
+        invalid_objective = _make_raw_trial(value=float("nan"))
+        with pytest.raises(ValueError):
+            study.add_trials([*copy.deepcopy(valid_trials), invalid_objective])
+
+        # 4. Wrong number of objectives for the study.
+        multi_objective_trial = _make_raw_trial(value=None, values=[1.0, 2.0])
+        with pytest.raises(ValueError):
+            study.add_trials([*copy.deepcopy(valid_trials), multi_objective_trial])
+
+        # Every failed batch must leave count, numbers, values and best value untouched.
+        after = study.trials
+        assert len(after) == len(before)
+        assert [t.number for t in after] == [t.number for t in before]
+        assert [t.value for t in after] == [t.value for t in before]
+        assert study.best_value == best_before
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_add_trials_retry_after_failure_adds_single_batch(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+        study.add_trials([_make_finished_trial(5.0), _make_finished_trial(4.0)])
+
+        good_trials = [_make_finished_trial(3.0), _make_finished_trial(2.0)]
+        bad_tail = _make_raw_trial(value=float("nan"))
+        with pytest.raises(ValueError):
+            study.add_trials([*copy.deepcopy(good_trials), bad_tail])
+
+        assert len(study.trials) == 2
+        assert [t.number for t in study.trials] == [0, 1]
+
+        # Fix the offending trial and retry: the batch lands exactly once.
+        study.add_trials(copy.deepcopy(good_trials))
+        assert len(study.trials) == 4
+        assert [t.number for t in study.trials] == [0, 1, 2, 3]
+        assert [t.value for t in study.trials] == [5.0, 4.0, 3.0, 2.0]
+        assert study.best_value == 2.0
+
+        # A second identical retry appends another clean batch with fresh numbers.
+        study.add_trials(copy.deepcopy(good_trials))
+        assert len(study.trials) == 6
+        assert [t.number for t in study.trials] == list(range(6))
+
+
+@pytest.mark.parametrize("storage_mode", STORAGE_MODES)
+def test_add_trials_concurrent_readers_never_see_partial_batch(storage_mode: str) -> None:
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+        study.add_trials([_make_finished_trial(1.0)])
+
+        n_batches = 5
+        batch_size = 20
+        stop = threading.Event()
+        observed_counts: set[int] = set()
+
+        def reader() -> None:
+            while not stop.is_set():
+                trials = study.trials
+                observed_counts.add(len(trials))
+                # Every visible snapshot must use contiguous numbering starting at 0, i.e.
+                # readers never observe a half-published prefix with broken numbering.
+                assert [t.number for t in trials] == list(range(len(trials)))
+
+        reader_thread = threading.Thread(target=reader)
+        reader_thread.start()
+        try:
+            expected = 1
+            for batch_index in range(n_batches):
+                batch = [
+                    _make_finished_trial(float(batch_index * batch_size + i), x=float(i % 10))
+                    for i in range(batch_size)
+                ]
+                study.add_trials(batch)
+                expected += batch_size
+                # Synchronize: after each commit the reader must eventually see the full
+                # committed state, never a partial prefix of it.
+                deadline = time.monotonic() + 10.0
+                while time.monotonic() < deadline:
+                    if max(observed_counts) >= expected:
+                        break
+                assert max(observed_counts) == expected
+                assert len(study.trials) == expected
+        finally:
+            stop.set()
+            reader_thread.join()
+
+        # Every observed snapshot was a valid complete state with contiguous numbering.
+        # The final state is exactly the old state plus all full batches.
+        assert observed_counts
+        assert min(observed_counts) >= 1
+        assert len(study.trials) == 1 + n_batches * batch_size
+        assert max(observed_counts) == 1 + n_batches * batch_size
+
+
+@pytest.mark.parametrize("storage_mode", ["sqlite", "cached_sqlite", "grpc_rdb"])
+def test_add_trials_storage_level_failure_is_atomic(storage_mode: str) -> None:
+    # Distribution compatibility is enforced inside the storage transaction, so this
+    # exercises the rollback path rather than the pre-validation path.
+    with StorageSupplier(storage_mode) as storage:
+        study = create_study(storage=storage)
+        study.add_trial(
+            create_trial(
+                params={"x": 1.0},
+                distributions={"x": distributions.FloatDistribution(0.0, 10.0)},
+                value=1.0,
+            )
+        )
+
+        incompatible = create_trial(
+            params={"x": 1},
+            distributions={"x": distributions.IntDistribution(0, 10)},
+            value=2.0,
+        )
+        good = _make_finished_trial(3.0)
+        with pytest.raises(ValueError):
+            study.add_trials([good, incompatible])
+
+        # The storage-level failure must also roll back the leading valid trial.
+        assert len(study.trials) == 1
+        assert [t.number for t in study.trials] == [0]
 
 
 @pytest.mark.parametrize("storage_mode", STORAGE_MODES)

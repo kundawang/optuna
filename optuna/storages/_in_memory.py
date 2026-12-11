@@ -175,6 +175,36 @@ class InMemoryStorage(BaseStorage):
             self._update_cache(trial_id, study_id)
             return trial_id
 
+    def create_new_trials(
+        self, study_id: int, template_trials: Sequence[FrozenTrial]
+    ) -> list[int]:
+        with self._lock:
+            self._check_study_id(study_id)
+
+            # Prepare every trial before touching the stored state so that an error while
+            # preparing any of them leaves the storage untouched.
+            prepared: list[FrozenTrial] = []
+            next_trial_id = self._max_trial_id + 1
+            next_trial_number = len(self._studies[study_id].trials)
+            for template_trial in template_trials:
+                trial = copy.deepcopy(template_trial)
+                trial._trial_id = next_trial_id
+                trial.number = next_trial_number
+                prepared.append(trial)
+                next_trial_id += 1
+                next_trial_number += 1
+
+            trial_ids = [trial._trial_id for trial in prepared]
+            self._max_trial_id = next_trial_id - 1
+            for trial in prepared:
+                self._trial_id_to_study_id_and_number[trial._trial_id] = (
+                    study_id,
+                    trial.number,
+                )
+                self._studies[study_id].trials.append(trial)
+                self._update_cache(trial._trial_id, study_id)
+            return trial_ids
+
     @staticmethod
     def _create_running_trial() -> FrozenTrial:
         return FrozenTrial(

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+import datetime
 import pickle
 
 import pytest
 from pytest import FixtureRequest
 
 import optuna
+from optuna.distributions import FloatDistribution
+from optuna.distributions import IntDistribution
 from optuna.storages import _CachedStorage
 from optuna.storages import BaseStorage
 from optuna.storages import GrpcStorageProxy
@@ -18,6 +21,8 @@ from optuna.study._study_direction import StudyDirection
 from optuna.testing.pytest_storages import StorageTestCase
 from optuna.testing.storages import STORAGE_MODES
 from optuna.testing.storages import StorageSupplier
+from optuna.trial import FrozenTrial
+from optuna.trial import TrialState
 
 
 @pytest.fixture(params=STORAGE_MODES)
@@ -138,3 +143,77 @@ def test_get_trials_trial_id_greater_than() -> None:
             study_id, states=None, included_trial_ids=set(), trial_id_greater_than=500001
         )
         assert len(trials) == 0
+
+
+def _make_template_trial(value: float) -> FrozenTrial:
+    now = datetime.datetime.now()
+    return FrozenTrial(
+        number=-1,
+        trial_id=-1,
+        state=TrialState.COMPLETE,
+        value=value,
+        values=None,
+        datetime_start=now,
+        datetime_complete=now,
+        params={"x": 1.0},
+        distributions={"x": FloatDistribution(0.0, 10.0)},
+        user_attrs={},
+        system_attrs={},
+        intermediate_values={},
+    )
+
+
+def test_create_new_trials_assigns_contiguous_ids_and_numbers(storage: BaseStorage) -> None:
+    study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+
+    assert storage.create_new_trials(study_id, []) == []
+    assert storage.get_all_trials(study_id) == []
+
+    templates = [_make_template_trial(float(i)) for i in range(4)]
+    trial_ids = storage.create_new_trials(study_id, templates)
+
+    assert len(trial_ids) == 4
+    assert len(set(trial_ids)) == 4
+    trials = storage.get_all_trials(study_id)
+    assert [t._trial_id for t in trials] == trial_ids
+    assert [t.number for t in trials] == [0, 1, 2, 3]
+    assert [t.value for t in trials] == [0.0, 1.0, 2.0, 3.0]
+    assert all(t.params == {"x": 1.0} for t in trials)
+
+
+@pytest.mark.parametrize("storage_mode", ["sqlite", "cached_sqlite", "grpc_rdb"])
+def test_create_new_trials_rolls_back_on_storage_failure(storage_mode: str) -> None:
+    # Distribution compatibility is enforced inside the RDB storage write path.
+    with StorageSupplier(storage_mode) as storage:
+        study_id = storage.create_new_study(directions=[StudyDirection.MINIMIZE])
+        storage.create_new_trial(study_id, template_trial=_make_template_trial(0.0))
+        before = storage.get_all_trials(study_id)
+
+        now = datetime.datetime.now()
+        incompatible = FrozenTrial(
+            number=-1,
+            trial_id=-1,
+            state=TrialState.COMPLETE,
+            value=2.0,
+            values=None,
+            datetime_start=now,
+            datetime_complete=now,
+            params={"x": 1},
+            distributions={"x": IntDistribution(0, 10)},
+            user_attrs={},
+            system_attrs={},
+            intermediate_values={},
+        )
+        with pytest.raises(ValueError):
+            storage.create_new_trials(study_id, [_make_template_trial(1.0), incompatible])
+
+        # The whole batch must be rolled back: no prefix, no consumed numbers or trial ids.
+        after = storage.get_all_trials(study_id)
+        assert [t._trial_id for t in after] == [t._trial_id for t in before]
+        assert [t.number for t in after] == [t.number for t in before]
+
+        # A retry with a valid batch must start numbering right after the original trial.
+        storage.create_new_trials(study_id, [_make_template_trial(3.0)])
+        retried = storage.get_all_trials(study_id)
+        assert [t.number for t in retried] == [0, 1]
+        assert [t.value for t in retried] == [0.0, 3.0]

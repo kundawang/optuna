@@ -76,6 +76,11 @@ service StorageService {
     rpc CreateNewTrial(CreateNewTrialRequest) returns (CreateNewTrialReply);
 
     /**
+     * Create new trials as a single atomic batch.
+     */
+    rpc CreateNewTrials(CreateNewTrialsRequest) returns (CreateNewTrialsReply);
+
+    /**
      * Set a trial parameter.
      */
     rpc SetTrialParameter(SetTrialParameterRequest) returns (SetTrialParameterReply);
@@ -273,6 +278,21 @@ message CreateNewTrialRequest {
  */
 message CreateNewTrialReply {
     int64 trial_id = 1;
+}
+
+/**
+ * Request to create new trials as a single atomic batch.
+ */
+message CreateNewTrialsRequest {
+    int64 study_id = 1;
+    repeated Trial template_trials = 2;
+}
+
+/**
+ * Reply to create new trials as a single atomic batch.
+ */
+message CreateNewTrialsReply {
+    repeated int64 trial_ids = 1;
 }
 
 /**
