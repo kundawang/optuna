@@ -31,7 +31,7 @@ from optuna.distributions import BaseDistribution
 from optuna.storages._heartbeat import is_heartbeat_enabled
 from optuna.study._constrained_optimization import _get_feasible_trials
 from optuna.study._constrained_optimization import _is_constrained_optimization
-from optuna.study._multi_objective import _get_pareto_front_trials
+from optuna.study._multi_objective import _get_pareto_front_trials_by_trials
 from optuna.study._optimize import _optimize
 from optuna.study._study_direction import StudyDirection
 from optuna.study._study_summary import StudySummary  # NOQA
@@ -194,11 +194,19 @@ class Study:
             an empty list is returned.
         """
 
-        # Check whether the study is constrained optimization.
-        trials = self.get_trials(deepcopy=False)
+        # Read the complete history once and resolve constrained optimization
+        # from that same snapshot. Constraint detection and Pareto determination
+        # must not read the storage twice: otherwise the front entry and a
+        # history-filter entry could observe different commit points and return
+        # different identity sets while trials are failing or constraints are
+        # being checked. A deep copy also keeps the returned trials independent
+        # of the storage/cache internals, as in the previous implementation.
+        trials = self.get_trials(deepcopy=True)
         is_constrained = _is_constrained_optimization(trials)
 
-        return _get_pareto_front_trials(self, consider_constraint=is_constrained)
+        return _get_pareto_front_trials_by_trials(
+            trials, self.directions, consider_constraint=is_constrained
+        )
 
     @property
     def direction(self) -> StudyDirection:
@@ -976,6 +984,13 @@ class Study:
             )
 
         self._storage.create_new_trial(self._study_id, template_trial=trial)
+
+        # `add_trial` mutates the trial history directly and bypasses `ask` and
+        # `tell`, which invalidate the thread-local cached history. Without
+        # invalidating it here, a later `_get_trials(use_cache=True)` read (used
+        # by samplers and search-space code) can hit the stale snapshot and miss
+        # the added trial, producing a shorter candidate/front identity set.
+        self._thread_local.cached_all_trials = None
 
     def add_trials(self, trials: Iterable[FrozenTrial]) -> None:
         """Add trials to study.

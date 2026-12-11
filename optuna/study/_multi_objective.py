@@ -8,6 +8,7 @@ import numpy as np
 
 import optuna
 from optuna.study._constrained_optimization import _get_feasible_trials
+from optuna.study._constrained_optimization import _is_constrained_optimization
 from optuna.study._study_direction import StudyDirection
 from optuna.trial import TrialState
 
@@ -19,10 +20,17 @@ if TYPE_CHECKING:
 def _get_pareto_front_trials_by_trials(
     trials: Sequence[FrozenTrial],
     directions: Sequence[StudyDirection],
-    consider_constraint: bool = False,
+    consider_constraint: bool | None = None,
 ) -> list[FrozenTrial]:
     # NOTE(nabenabe0928): Vectorization relies on all the trials being complete.
     trials = [t for t in trials if t.state == TrialState.COMPLETE]
+    if consider_constraint is None:
+        # Resolve whether the history is constrained from the same trial
+        # sequence. This keeps the ``Study.best_trials`` entry and a history
+        # filter that only selects completed trials on the same identity set,
+        # including trials sitting exactly on a constraint boundary. Pass
+        # ``True``/``False`` explicitly to override the detection.
+        consider_constraint = _is_constrained_optimization(trials)
     if consider_constraint:
         trials = _get_feasible_trials(trials)
     if len(trials) == 0:
@@ -41,7 +49,7 @@ def _get_pareto_front_trials_by_trials(
 
 
 def _get_pareto_front_trials(
-    study: "optuna.study.Study", consider_constraint: bool = False
+    study: "optuna.study.Study", consider_constraint: bool | None = None
 ) -> list[FrozenTrial]:
     return _get_pareto_front_trials_by_trials(study.trials, study.directions, consider_constraint)
 
