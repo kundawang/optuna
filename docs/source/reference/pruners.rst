@@ -27,3 +27,25 @@ The :mod:`~optuna.pruners` module defines a :class:`~optuna.pruners.BasePruner` 
     HyperbandPruner
     ThresholdPruner
     WilcoxonPruner
+
+Resumable pruning checkpoints
+-----------------------------
+
+The checkpoint helpers persist the contiguous report/decision history and the
+caller's random-stream boundary on the trial, so a training loop interrupted after
+a checkpoint or reopened from a persisted storage resumes at the first unfinished
+step without replaying reports or random draws.
+
+.. autosummary::
+    :toctree: generated/
+    :nosignatures:
+
+    PruningCheckpoint
+    RecoveryOutcome
+    RecoveryStatus
+    UnrecoverableReason
+    PruningCheckpointError
+    InvalidCheckpointStepError
+    CheckpointFinalizedError
+    recover_pruning_checkpoint
+    find_pruning_checkpoint

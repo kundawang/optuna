@@ -1,6 +1,15 @@
 from typing import TYPE_CHECKING
 
 from optuna.pruners._base import BasePruner
+from optuna.pruners._checkpoint import CheckpointFinalizedError
+from optuna.pruners._checkpoint import find_pruning_checkpoint
+from optuna.pruners._checkpoint import InvalidCheckpointStepError
+from optuna.pruners._checkpoint import PruningCheckpoint
+from optuna.pruners._checkpoint import PruningCheckpointError
+from optuna.pruners._checkpoint import recover_pruning_checkpoint
+from optuna.pruners._checkpoint import RecoveryOutcome
+from optuna.pruners._checkpoint import RecoveryStatus
+from optuna.pruners._checkpoint import UnrecoverableReason
 from optuna.pruners._hyperband import HyperbandPruner
 from optuna.pruners._median import MedianPruner
 from optuna.pruners._nop import NopPruner
@@ -18,14 +27,23 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BasePruner",
+    "CheckpointFinalizedError",
     "HyperbandPruner",
+    "InvalidCheckpointStepError",
     "MedianPruner",
     "NopPruner",
     "PatientPruner",
     "PercentilePruner",
+    "PruningCheckpoint",
+    "PruningCheckpointError",
+    "RecoveryOutcome",
+    "RecoveryStatus",
     "SuccessiveHalvingPruner",
     "ThresholdPruner",
+    "UnrecoverableReason",
     "WilcoxonPruner",
+    "find_pruning_checkpoint",
+    "recover_pruning_checkpoint",
 ]
 
 
